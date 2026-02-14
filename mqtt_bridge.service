@@ -1,0 +1,26 @@
+[Unit]
+Description=MQTT Bridge for Cockpit
+After=network.target mosquitto.service
+Wants=mosquitto.service
+
+[Service]
+Type=simple
+User=mqtt
+WorkingDirectory=/opt/mqtt-bridge
+ExecStart=/opt/mqtt-bridge/mqtt_bridge -addr 127.0.0.1:8080 -loglevel info
+
+Restart=on-failure
+RestartSec=5
+
+# Security
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+# Resource limits
+MemoryMax=100M
+CPUQuota=50%
+
+[Install]
+WantedBy=multi-user.target

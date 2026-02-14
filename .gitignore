@@ -1,0 +1,13 @@
+# Go
+*.exe
+*.test
+*.out
+vendor/
+bin/mqtt_bridge
+built/root-dir/usr/bin/mqtt_bridge
+tmp
+*.log
+
+# OS
+.DS_Store
+*.swp

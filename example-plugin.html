@@ -1,0 +1,385 @@
+/**
+ * Example Cockpit MQTT Plugin
+ * 
+ * This demonstrates how to use the MQTT bridge from a Cockpit plugin.
+ * Place in: /usr/share/cockpit/mqtt-example/index.html
+ */
+
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>MQTT Monitor</title>
+    <link rel="stylesheet" href="../base1/page.css">
+    <style>
+        body {
+            font-family: sans-serif;
+            padding: 20px;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        .section {
+            margin-bottom: 30px;
+            border: 1px solid #ddd;
+            padding: 15px;
+            border-radius: 4px;
+        }
+        .section h2 {
+            margin-top: 0;
+            color: #333;
+        }
+        .form-group {
+            margin-bottom: 15px;
+        }
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+        }
+        input, textarea {
+            width: 100%;
+            padding: 8px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            box-sizing: border-box;
+            font-family: monospace;
+        }
+        button {
+            padding: 8px 16px;
+            background-color: #0066cc;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        button:hover {
+            background-color: #0052a3;
+        }
+        button:disabled {
+            background-color: #ccc;
+            cursor: not-allowed;
+        }
+        .status {
+            padding: 10px;
+            border-radius: 4px;
+            margin-bottom: 15px;
+            font-weight: bold;
+        }
+        .status.connected {
+            background-color: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        .status.disconnected {
+            background-color: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        .messages {
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 10px;
+            height: 300px;
+            overflow-y: auto;
+            background-color: #f9f9f9;
+            font-family: monospace;
+            font-size: 12px;
+        }
+        .message {
+            margin-bottom: 10px;
+            padding: 8px;
+            background-color: white;
+            border-left: 3px solid #0066cc;
+            border-radius: 2px;
+        }
+        .message-topic {
+            color: #0066cc;
+            font-weight: bold;
+        }
+        .message-payload {
+            color: #333;
+            word-break: break-all;
+        }
+        .message-time {
+            color: #999;
+            font-size: 11px;
+        }
+        .error {
+            color: #721c24;
+            background-color: #f8d7da;
+            padding: 10px;
+            border-radius: 4px;
+            margin-bottom: 15px;
+        }
+        textarea {
+            resize: vertical;
+            min-height: 60px;
+        }
+        .topics-input {
+            height: 80px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>MQTT Monitor</h1>
+
+        <div id="connectionStatus" class="status disconnected">
+            Status: <span id="statusText">Disconnected</span>
+        </div>
+
+        <div id="errorMessage" class="error" style="display: none;"></div>
+
+        <!-- Publish Section -->
+        <div class="section">
+            <h2>Publish Message</h2>
+            <div class="form-group">
+                <label for="pubTopic">Topic:</label>
+                <input type="text" id="pubTopic" placeholder="e.g., home/light/living-room">
+            </div>
+            <div class="form-group">
+                <label for="pubPayload">Payload:</label>
+                <textarea id="pubPayload" placeholder="e.g., {&quot;state&quot;: &quot;on&quot;}"></textarea>
+            </div>
+            <div class="form-group">
+                <label>
+                    <input type="checkbox" id="pubRetain"> Retain message
+                </label>
+            </div>
+            <button id="publishBtn" onclick="publish()">Publish</button>
+        </div>
+
+        <!-- Subscribe Section -->
+        <div class="section">
+            <h2>Subscribe to Topics</h2>
+            <div class="form-group">
+                <label for="subTopics">Topics (one per line, supports wildcards like +, #):</label>
+                <textarea id="subTopics" class="topics-input" placeholder="home/+/temperature&#10;home/+/humidity&#10;sensors/#"></textarea>
+            </div>
+            <button id="subscribeBtn" onclick="subscribe()">Subscribe</button>
+            <button id="unsubscribeBtn" onclick="unsubscribe()" style="margin-left: 10px; background-color: #dc3545;" disabled>Unsubscribe</button>
+        </div>
+
+        <!-- Messages Section -->
+        <div class="section">
+            <h2>Messages</h2>
+            <button onclick="clearMessages()" style="margin-bottom: 10px;">Clear Messages</button>
+            <div id="messages" class="messages"></div>
+        </div>
+    </div>
+
+    <script>
+        let http = cockpit.http("http://localhost:8080");
+        let sessionId = null;
+        let eventSource = null;
+        const maxMessages = 1000;
+
+        async function checkHealth() {
+            try {
+                const response = await http.request({
+                    method: "GET",
+                    path: "/health"
+                });
+                const data = JSON.parse(response.body);
+                updateConnectionStatus(data.status === "connected");
+            } catch (error) {
+                updateConnectionStatus(false);
+                console.error("Health check failed:", error);
+            }
+        }
+
+        function updateConnectionStatus(connected) {
+            const statusDiv = document.getElementById("connectionStatus");
+            const statusText = document.getElementById("statusText");
+            
+            if (connected) {
+                statusDiv.className = "status connected";
+                statusText.textContent = "Connected to MQTT Bridge";
+            } else {
+                statusDiv.className = "status disconnected";
+                statusText.textContent = "Disconnected from MQTT Bridge";
+            }
+        }
+
+        function showError(message) {
+            const errorDiv = document.getElementById("errorMessage");
+            errorDiv.textContent = message;
+            errorDiv.style.display = "block";
+            setTimeout(() => {
+                errorDiv.style.display = "none";
+            }, 5000);
+        }
+
+        async function publish() {
+            const topic = document.getElementById("pubTopic").value.trim();
+            const payload = document.getElementById("pubPayload").value.trim();
+            const retain = document.getElementById("pubRetain").checked;
+
+            if (!topic || !payload) {
+                showError("Topic and payload are required");
+                return;
+            }
+
+            try {
+                const response = await http.request({
+                    method: "POST",
+                    path: "/publish",
+                    body: JSON.stringify({
+                        topic: topic,
+                        payload: payload,
+                        qos: 1,
+                        retain: retain
+                    })
+                });
+
+                const data = JSON.parse(response.body);
+                if (response.status === 200) {
+                    addMessage("SYSTEM", `Published to ${topic}`, "success");
+                    document.getElementById("pubTopic").value = "";
+                    document.getElementById("pubPayload").value = "";
+                    document.getElementById("pubRetain").checked = false;
+                } else {
+                    showError(data.error || "Publish failed");
+                }
+            } catch (error) {
+                showError("Publish error: " + error.message);
+            }
+        }
+
+        async function subscribe() {
+            const topicsInput = document.getElementById("subTopics").value.trim();
+            const topics = topicsInput.split('\n')
+                .map(t => t.trim())
+                .filter(t => t.length > 0);
+
+            if (topics.length === 0) {
+                showError("At least one topic is required");
+                return;
+            }
+
+            try {
+                const response = await http.request({
+                    method: "POST",
+                    path: "/subscribe",
+                    body: JSON.stringify({ topics: topics })
+                });
+
+                const data = JSON.parse(response.body);
+                if (response.status === 201) {
+                    sessionId = data.sessionId;
+                    document.getElementById("subscribeBtn").disabled = true;
+                    document.getElementById("unsubscribeBtn").disabled = false;
+                    document.getElementById("subTopics").disabled = true;
+                    addMessage("SYSTEM", `Subscribed to ${topics.length} topic(s)`, "success");
+                    startEventStream();
+                } else {
+                    showError(data.error || "Subscribe failed");
+                }
+            } catch (error) {
+                showError("Subscribe error: " + error.message);
+            }
+        }
+
+        function startEventStream() {
+            if (eventSource) {
+                eventSource.close();
+            }
+
+            eventSource = new EventSource(
+                `http://localhost:8080/events?sessionId=${sessionId}`
+            );
+
+            eventSource.onmessage = (event) => {
+                try {
+                    const message = JSON.parse(event.data);
+                    if (message.type === "connected") {
+                        console.log("SSE connected:", message.sessionId);
+                    } else {
+                        displayMessage(message);
+                    }
+                } catch (error) {
+                    console.error("Error parsing message:", error);
+                }
+            };
+
+            eventSource.onerror = (error) => {
+                console.error("SSE error:", error);
+                eventSource.close();
+                if (sessionId) {
+                    showError("Connection lost. Attempting to reconnect...");
+                }
+            };
+        }
+
+        function displayMessage(msg) {
+            addMessage(msg.topic, msg.payload, "message");
+        }
+
+        function addMessage(topic, payload, type = "message") {
+            const messagesDiv = document.getElementById("messages");
+            const messageEl = document.createElement("div");
+            messageEl.className = "message";
+
+            const time = new Date().toLocaleTimeString();
+            const topicEl = document.createElement("div");
+            topicEl.className = "message-topic";
+            topicEl.textContent = `[${time}] ${topic}`;
+
+            const payloadEl = document.createElement("div");
+            payloadEl.className = "message-payload";
+            payloadEl.textContent = payload;
+
+            messageEl.appendChild(topicEl);
+            messageEl.appendChild(payloadEl);
+
+            messagesDiv.insertBefore(messageEl, messagesDiv.firstChild);
+
+            // Limit messages to prevent memory issues
+            const children = messagesDiv.children;
+            while (children.length > maxMessages) {
+                messagesDiv.removeChild(children[children.length - 1]);
+            }
+        }
+
+        async function unsubscribe() {
+            if (!sessionId) return;
+
+            try {
+                if (eventSource) {
+                    eventSource.close();
+                    eventSource = null;
+                }
+
+                const response = await http.request({
+                    method: "DELETE",
+                    path: `/unsubscribe?sessionId=${sessionId}`
+                });
+
+                const data = JSON.parse(response.body);
+                if (response.status === 200) {
+                    sessionId = null;
+                    document.getElementById("subscribeBtn").disabled = false;
+                    document.getElementById("unsubscribeBtn").disabled = true;
+                    document.getElementById("subTopics").disabled = false;
+                    addMessage("SYSTEM", "Unsubscribed", "success");
+                } else {
+                    showError(data.error || "Unsubscribe failed");
+                }
+            } catch (error) {
+                showError("Unsubscribe error: " + error.message);
+            }
+        }
+
+        function clearMessages() {
+            document.getElementById("messages").innerHTML = "";
+        }
+
+        // Check health on startup and periodically
+        checkHealth();
+        setInterval(checkHealth, 5000);
+    </script>
+</body>
+</html>
